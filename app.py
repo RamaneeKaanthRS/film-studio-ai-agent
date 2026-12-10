@@ -23,6 +23,7 @@ from flask import Flask, jsonify, request, send_from_directory, send_file, abort
 import compute as C
 import store
 import callsheet_pdf as CPDF
+import planning
 from agent import build_agent
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -288,6 +289,40 @@ def callsheet_notes_add():
 @app.delete("/api/callsheet-note/<int:note_id>")
 def callsheet_notes_delete(note_id: int):
     return jsonify(deleted=store.delete_callsheet_note(note_id))
+
+
+@app.get("/api/planning")
+def planning_get():
+    graph = store.get_planning_graph("default") or planning.default_planning_graph(DATA)
+    return jsonify(departments=planning.FILM_DEPARTMENTS, graph=graph)
+
+
+@app.post("/api/planning")
+def planning_save():
+    body = request.get_json(silent=True) or {}
+    title = str(body.get("title") or "Production Node Plan").strip()
+    prompt = str(body.get("prompt") or "").strip()
+    nodes = body.get("nodes") if isinstance(body.get("nodes"), list) else []
+    edges = body.get("edges") if isinstance(body.get("edges"), list) else []
+    graph = store.save_planning_graph(title=title, nodes=nodes, edges=edges, prompt=prompt, graph_id="default")
+    return jsonify(ok=True, departments=planning.FILM_DEPARTMENTS, graph=graph)
+
+
+@app.post("/api/planning/generate")
+def planning_generate():
+    body = request.get_json(silent=True) or {}
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        return jsonify(error="prompt required"), 400
+    generated = planning.generate_node_plan(DATA, prompt)
+    graph = store.save_planning_graph(
+        title=generated["title"],
+        nodes=generated["nodes"],
+        edges=generated["edges"],
+        prompt=generated["prompt"],
+        graph_id="default",
+    )
+    return jsonify(ok=True, departments=planning.FILM_DEPARTMENTS, graph=graph)
 
 
 @app.get("/<path:path>")

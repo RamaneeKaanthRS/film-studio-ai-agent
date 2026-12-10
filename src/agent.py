@@ -23,6 +23,7 @@ Tools are pure functions over the dataset — one brain, one ground truth.
 from __future__ import annotations
 
 import json
+import planning
 import re
 from datetime import datetime, timezone
 
@@ -295,6 +296,26 @@ def build_tools(data: dict):
         lines = ["**Unit notes on call sheets**"] + [f"• Day {n['day']} (#{n['id']}): {n['text']}" for n in notes]
         return {"text": "\n".join(lines), "data": notes}
 
+    def t_generate_node_plan(prompt: str = ""):
+        clean = (prompt or "").strip() or f"Day {C.get_today_day_number(data) or 13} full department shoot schedule"
+        generated = planning.generate_node_plan(data, clean)
+        graph = store.save_planning_graph(
+            title=generated["title"],
+            nodes=generated["nodes"],
+            edges=generated["edges"],
+            prompt=generated["prompt"],
+            graph_id="default",
+        )
+        depts = len({n["dept"] for n in graph["nodes"]})
+        return {
+            "text": (
+                f"Generated node-based schedule plan **{graph['title']}** "
+                f"({len(graph['nodes'])} nodes across {depts} departments, {len(graph['edges'])} dependencies). "
+                f"Open the **Planning** panel to inspect, drag, or edit nodes."
+            ),
+            "data": graph,
+        }
+
     return [
         {"name": "get_production_status", "description": "High-level production health: KPIs, pages/scenes shot, budget burn, risks, safety score, schedule variance.",
          "parameters": {"type": "object", "properties": {}}, "execute": t_production_status},
@@ -356,6 +377,9 @@ def build_tools(data: dict):
         {"name": "list_facts", "description": "List the durable facts saved about the user.",
          "parameters": {"type": "object", "properties": {}},
          "execute": lambda: t_list_facts()},
+        {"name": "generate_node_plan", "description": "Generate a node-based film production schedule plan across all departments from a prompt and save it to the Planning board.",
+         "parameters": {"type": "object", "properties": {"prompt": {"type": "string", "description": "What to plan (e.g. 'Day 14 tunnel chase', 'Night shoot at MG Road')"}}, "required": ["prompt"]},
+         "execute": lambda prompt="": t_generate_node_plan(prompt)},
     ]
 
 
@@ -535,6 +559,11 @@ def build_agent(data: dict):
         ctx = _ctx_get(sid)
 
         # 1) pending slot resolution
+        if re.search(r"\b(node[- ]based\s+plan|node\s+plan|planning\s+graph|department\s+plan|schedule\s+plan|plan\s+the\s+shoot|create\s+a\s+plan|generate\s+a\s+plan)\b", q):
+            out = call("generate_node_plan", prompt=msg)
+            _ctx_set(sid, {"lastTool": "generate_node_plan"})
+            return {"reply": out["text"], "toolsUsed": ["generate_node_plan"], "planningGraph": out["data"], "mode": "ml"}
+
         pending = _pending_get(sid)
         if pending:
             if pending.get("action") in ("clear_memory", "clear_history", "clear_budget_entries"):

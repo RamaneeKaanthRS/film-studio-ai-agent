@@ -68,6 +68,14 @@ CREATE TABLE IF NOT EXISTS callsheet_notes (
   text        TEXT NOT NULL,
   created_at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS planning_graphs (
+  id          TEXT PRIMARY KEY,
+  title       TEXT NOT NULL,
+  prompt      TEXT,
+  nodes_json  TEXT NOT NULL,
+  edges_json  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
 """
 
 
@@ -321,3 +329,68 @@ def meta_set(key: str, value: str) -> None:
             "INSERT INTO meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, value),
         )
+
+
+# ── planning graphs ─────────────────────────────────────────────────────
+
+def get_planning_graph(graph_id: str = "default") -> dict | None:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT id, title, prompt, nodes_json, edges_json, updated_at "
+            "FROM planning_graphs WHERE id = ?",
+            (graph_id,),
+        ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "prompt": row["prompt"] or "",
+        "nodes": json.loads(row["nodes_json"]),
+        "edges": json.loads(row["edges_json"]),
+        "updatedAt": row["updated_at"],
+    }
+
+
+def save_planning_graph(
+    title: str,
+    nodes: list,
+    edges: list,
+    prompt: str = "",
+    graph_id: str = "default",
+) -> dict:
+    now = _now()
+    with _conn() as c:
+        c.execute(
+            "INSERT INTO planning_graphs (id, title, prompt, nodes_json, edges_json, updated_at) "
+            "VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "title = excluded.title, prompt = excluded.prompt, "
+            "nodes_json = excluded.nodes_json, edges_json = excluded.edges_json, "
+            "updated_at = excluded.updated_at",
+            (graph_id, title, prompt, json.dumps(nodes), json.dumps(edges), now),
+        )
+    return {
+        "id": graph_id,
+        "title": title,
+        "prompt": prompt,
+        "nodes": nodes,
+        "edges": edges,
+        "updatedAt": now,
+    }
+
+
+def list_planning_graphs() -> list[dict]:
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT id, title, prompt, updated_at FROM planning_graphs ORDER BY updated_at DESC"
+        ).fetchall()
+    return [
+        {"id": r["id"], "title": r["title"], "prompt": r["prompt"] or "", "updatedAt": r["updated_at"]}
+        for r in rows
+    ]
+
+
+def delete_planning_graph(graph_id: str) -> None:
+    with _conn() as c:
+        c.execute("DELETE FROM planning_graphs WHERE id = ?", (graph_id,))

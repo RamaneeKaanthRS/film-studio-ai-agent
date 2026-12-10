@@ -665,6 +665,7 @@ async function sendAgentMessage(text) {
     if (out.error) { appendMsg('bot', mdLite('**Agent error:** ' + out.error)); }
     else {
       appendMsg('bot', mdLite(out.reply || '(empty)'), out.toolsUsed?.length ? out.toolsUsed : null);
+      if (out.planningGraph && typeof applyPlanningGraph === 'function') applyPlanningGraph(out.planningGraph);
       if (out.note) appendNote(out.note);
       if (out.sessionId && out.sessionId !== STATE.sessionId) persistSessionId(out.sessionId);
       updateCounts();
@@ -677,3 +678,282 @@ async function sendAgentMessage(text) {
     $('#chatLog').scrollTop = $('#chatLog').scrollHeight;
   }
 }
+
+
+// ══════════ PLANNING · NODE-BASED SCHEDULE ══════════
+const PLAN_STATE = {
+  departments: [],
+  graph: { id: 'default', title: 'Production Node Plan', prompt: '', nodes: [], edges: [] },
+  selectedNodeId: null,
+  linkFromId: null,
+  filterDept: null,
+};
+
+function deptMeta(deptId) {
+  return PLAN_STATE.departments.find((d) => d.id === deptId) || {
+    id: deptId, name: deptId, code: (deptId || 'GEN').slice(0, 4).toUpperCase(), color: '#94a3b8',
+  };
+}
+
+function applyPlanningGraph(graph, departments) {
+  if (Array.isArray(departments)) PLAN_STATE.departments = departments;
+  if (graph) PLAN_STATE.graph = graph;
+  renderPlanning();
+}
+
+async function loadPlanning() {
+  try {
+    const res = await fetch('/api/planning');
+    const data = await res.json();
+    if (data.departments) PLAN_STATE.departments = data.departments;
+    if (data.graph) PLAN_STATE.graph = data.graph;
+    renderPlanning();
+  } catch (e) {
+    console.error('Failed to load planning graph', e);
+  }
+}
+
+async function savePlanning() {
+  const btn = $('#planSaveBtn');
+  if (btn) btn.textContent = 'Saving…';
+  try {
+    const res = await fetch('/api/planning', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(PLAN_STATE.graph),
+    });
+    const data = await res.json();
+    if (data.graph) PLAN_STATE.graph = data.graph;
+    if (btn) {
+      btn.textContent = 'Saved ✓';
+      setTimeout(() => { btn.textContent = 'Save Plan'; }, 1400);
+    }
+  } catch {
+    if (btn) btn.textContent = 'Save Plan';
+  }
+}
+
+function renderPlanning() {
+  const deptBar = $('#planDeptBar');
+  const nodesLayer = $('#planNodesLayer');
+  const edgesSvg = $('#planEdgesSvg');
+  const titleHint = $('#planTitleHint');
+  if (!deptBar || !nodesLayer || !edgesSvg) return;
+
+  if (titleHint && PLAN_STATE.graph.title) {
+    titleHint.textContent = `${PLAN_STATE.graph.title} · ${PLAN_STATE.graph.nodes.length} nodes · ${PLAN_STATE.graph.edges.length} links`;
+  }
+
+  // Department chips
+  deptBar.innerHTML = '';
+  const allChip = document.createElement('button');
+  allChip.className = 'plan-dept-chip' + (!PLAN_STATE.filterDept ? ' active' : '');
+  allChip.textContent = `All (${PLAN_STATE.departments.length})`;
+  allChip.onclick = () => { PLAN_STATE.filterDept = null; renderPlanning(); };
+  deptBar.appendChild(allChip);
+
+  PLAN_STATE.departments.forEach((d) => {
+    const chip = document.createElement('button');
+    chip.className = 'plan-dept-chip' + (PLAN_STATE.filterDept === d.id ? ' active' : '');
+    chip.innerHTML = `<span class="plan-dept-dot" style="background:${d.color}"></span>${esc(d.name)}`;
+    chip.onclick = () => {
+      PLAN_STATE.filterDept = PLAN_STATE.filterDept === d.id ? null : d.id;
+      renderPlanning();
+    };
+    deptBar.appendChild(chip);
+  });
+
+  // Nodes
+  nodesLayer.innerHTML = '';
+  const visibleNodes = PLAN_STATE.filterDept
+    ? PLAN_STATE.graph.nodes.filter((n) => n.dept === PLAN_STATE.filterDept)
+    : PLAN_STATE.graph.nodes;
+
+  visibleNodes.forEach((node) => {
+    const meta = deptMeta(node.dept);
+    const el = document.createElement('div');
+    el.className = 'plan-node' + (PLAN_STATE.selectedNodeId === node.id ? ' selected' : '');
+    el.style.left = `${node.x || 40}px`;
+    el.style.top = `${node.y || 40}px`;
+    el.dataset.id = node.id;
+
+    el.innerHTML = `
+      <div class="plan-node-head">
+        <span class="plan-node-dept" style="background:${meta.color}">${esc(meta.code)}</span>
+        <span class="plan-node-time">${esc(node.time || '')}</span>
+      </div>
+      <div class="plan-node-title">${esc(node.title || 'Untitled')}</div>
+      <div class="plan-node-notes">${esc(node.notes || '')}</div>
+      <div class="plan-node-foot">
+        <span>${esc(node.status || 'pending')}</span>
+        <span class="plan-port ${PLAN_STATE.linkFromId === node.id ? 'linking' : ''}" title="Click to connect to another node"></span>
+      </div>
+    `;
+
+    // Port click to connect nodes
+    const port = el.querySelector('.plan-port');
+    port.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!PLAN_STATE.linkFromId) {
+        PLAN_STATE.linkFromId = node.id;
+        renderPlanning();
+      } else if (PLAN_STATE.linkFromId !== node.id) {
+        const exists = PLAN_STATE.graph.edges.some(
+          (e) => e.from === PLAN_STATE.linkFromId && e.to === node.id
+        );
+        if (!exists) {
+          PLAN_STATE.graph.edges.push({
+            id: `e-${Date.now()}`,
+            from: PLAN_STATE.linkFromId,
+            to: node.id,
+          });
+        }
+        PLAN_STATE.linkFromId = null;
+        renderPlanning();
+      } else {
+        PLAN_STATE.linkFromId = null;
+        renderPlanning();
+      }
+    });
+
+    // Dragging
+    el.addEventListener('mousedown', (ev) => {
+      if (ev.target.classList.contains('plan-port')) return;
+      PLAN_STATE.selectedNodeId = node.id;
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const origX = node.x || 0;
+      const origY = node.y || 0;
+
+      const onMove = (mEv) => {
+        node.x = Math.max(10, origX + (mEv.clientX - startX));
+        node.y = Math.max(10, origY + (mEv.clientY - startY));
+        el.style.left = `${node.x}px`;
+        el.style.top = `${node.y}px`;
+        renderPlanEdges();
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        renderPlanningInspector();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      renderPlanningInspector();
+    });
+
+    nodesLayer.appendChild(el);
+  });
+
+  renderPlanEdges();
+  renderPlanningInspector();
+}
+
+function renderPlanEdges() {
+  const edgesSvg = $('#planEdgesSvg');
+  if (!edgesSvg) return;
+  const byId = Object.fromEntries(PLAN_STATE.graph.nodes.map((n) => [n.id, n]));
+  const paths = PLAN_STATE.graph.edges
+    .map((e) => {
+      const a = byId[e.from];
+      const b = byId[e.to];
+      if (!a || !b) return '';
+      if (PLAN_STATE.filterDept && a.dept !== PLAN_STATE.filterDept && b.dept !== PLAN_STATE.filterDept) return '';
+      const x1 = (a.x || 0) + 230;
+      const y1 = (a.y || 0) + 46;
+      const x2 = b.x || 0;
+      const y2 = (b.y || 0) + 46;
+      const cx = (x1 + x2) / 2;
+      return `<path class="plan-edge-path" d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" />`;
+    })
+    .join('');
+  edgesSvg.innerHTML = paths;
+}
+
+function renderPlanningInspector() {
+  const box = $('#planInspector');
+  if (!box) return;
+  const node = PLAN_STATE.graph.nodes.find((n) => n.id === PLAN_STATE.selectedNodeId);
+  if (!node) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  $('#planInspTitle').textContent = node.title;
+  const deptSel = $('#planInspDept');
+  deptSel.innerHTML = PLAN_STATE.departments
+    .map((d) => `<option value="${esc(d.id)}" ${d.id === node.dept ? 'selected' : ''}>${esc(d.name)}</option>`)
+    .join('');
+  deptSel.onchange = () => { node.dept = deptSel.value; renderPlanning(); };
+
+  const statusSel = $('#planInspStatus');
+  statusSel.value = node.status || 'pending';
+  statusSel.onchange = () => { node.status = statusSel.value; renderPlanning(); };
+
+  const timeIn = $('#planInspTime');
+  timeIn.value = node.time || '';
+  timeIn.oninput = () => { node.time = timeIn.value; renderPlanning(); };
+
+  const notesIn = $('#planInspNotes');
+  notesIn.value = node.notes || '';
+  notesIn.oninput = () => { node.notes = notesIn.value; renderPlanning(); };
+
+  $('#planInspDelete').onclick = () => {
+    PLAN_STATE.graph.nodes = PLAN_STATE.graph.nodes.filter((n) => n.id !== node.id);
+    PLAN_STATE.graph.edges = PLAN_STATE.graph.edges.filter((e) => e.from !== node.id && e.to !== node.id);
+    PLAN_STATE.selectedNodeId = null;
+    renderPlanning();
+  };
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  loadPlanning();
+
+  const genBtn = $('#planGenerateBtn');
+  const promptIn = $('#planPromptInput');
+  if (genBtn && promptIn) {
+    const runGen = async () => {
+      const prompt = promptIn.value.trim();
+      if (!prompt) return;
+      genBtn.disabled = true;
+      genBtn.textContent = 'Generating…';
+      try {
+        const res = await fetch('/api/planning/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt }),
+        });
+        const data = await res.json();
+        if (data.graph) applyPlanningGraph(data.graph, data.departments);
+      } finally {
+        genBtn.disabled = false;
+        genBtn.textContent = 'Generate AI Plan';
+      }
+    };
+    genBtn.addEventListener('click', runGen);
+    promptIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') runGen(); });
+  }
+
+  const addBtn = $('#planAddNodeBtn');
+  if (addBtn) {
+    addBtn.addEventListener('click', () => {
+      const dept = PLAN_STATE.filterDept || (PLAN_STATE.departments[0]?.id || 'production');
+      const id = `n-${Date.now()}`;
+      PLAN_STATE.graph.nodes.push({
+        id,
+        dept,
+        title: 'New Department Task',
+        time: 'TBD',
+        status: 'pending',
+        notes: 'Click to edit details',
+        x: 120 + (PLAN_STATE.graph.nodes.length % 4) * 60,
+        y: 120 + (PLAN_STATE.graph.nodes.length % 4) * 50,
+      });
+      PLAN_STATE.selectedNodeId = id;
+      renderPlanning();
+    });
+  }
+
+  const saveBtn = $('#planSaveBtn');
+  if (saveBtn) saveBtn.addEventListener('click', savePlanning);
+});

@@ -45,6 +45,7 @@
       <button class="btn btn-amber" data-agent="Give me the full briefing for today">Today’s briefing</button>
       <button class="btn btn-ghost" data-agent="Generate the call sheet for tomorrow">Call sheet · Day 14</button>
       <button class="btn btn-ghost" data-agent="Any conflicts right now?">Watch-outs</button>
+      <a class="btn btn-ghost" href="#planning">Planning Board</a>
     </div>
   </div>
 
@@ -192,6 +193,49 @@
     </section>
   </aside>
 </main>
+
+<!-- ══════════ PLANNING : NODE-BASED SCHEDULE ══════════ -->
+<section class="panel planning-panel" id="planning">
+  <div class="panel-head">
+    <div class="panel-title">
+      <span class="panel-index">06</span>
+      <h2>Planning · Node Schedule</h2>
+    </div>
+    <div class="panel-tools">
+      <span class="panel-hint hint-inline" id="planTitleHint">All 15 film production departments · drag nodes · click port to connect</span>
+      <button class="mini-btn" id="planAddNodeBtn">＋ Add Node</button>
+      <button class="mini-btn amber" id="planSaveBtn">Save Plan</button>
+    </div>
+  </div>
+
+  <div class="plan-prompt-bar">
+    <input type="text" id="planPromptInput" placeholder="Ask AI to build a node-based plan (e.g. 'Day 14 tunnel chase night shoot' or 'Stunt sequence with VFX plates')…" autocomplete="off">
+    <button class="btn btn-amber" id="planGenerateBtn">Generate AI Plan</button>
+  </div>
+
+  <div class="plan-dept-bar" id="planDeptBar" aria-label="Film production departments"></div>
+
+  <div class="plan-canvas-wrap" id="planCanvasWrap">
+    <svg class="plan-edges-svg" id="planEdgesSvg"></svg>
+    <div class="plan-nodes-layer" id="planNodesLayer"></div>
+  </div>
+
+  <div class="plan-inspector" id="planInspector" hidden>
+    <div class="plan-inspector-row">
+      <strong id="planInspTitle">Selected Node</strong>
+      <select id="planInspDept"></select>
+      <select id="planInspStatus">
+        <option value="pending">Pending</option>
+        <option value="in_progress">In Progress</option>
+        <option value="ready">Ready</option>
+        <option value="done">Done</option>
+      </select>
+      <input type="text" id="planInspTime" placeholder="Time (e.g. 07:00)">
+      <input type="text" id="planInspNotes" placeholder="Notes / deliverables">
+      <button class="mini-btn" id="planInspDelete">Delete</button>
+    </div>
+  </div>
+</section>
 
 <!-- ══════════ BOTTOM ROW : SAFETY + WEATHER ══════════ -->
 <section class="bottom-row">
